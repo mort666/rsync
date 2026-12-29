@@ -63,6 +63,23 @@ type Result struct {
 	IOErrors int
 }
 
+// ExitCode is the exit code rsync gives for a run that reached its end
+// (rsync/cleanup.c): 23 when some files were not transferred, 24 when the only
+// ones missing vanished from the source, 25 when --max-delete stopped
+// deletions, otherwise 0.
+func (r *Result) ExitCode() int {
+	const general, vanished, delLimit = 1, 2, 4 // rsync.h IOERR_*
+	switch {
+	case r.XferErrors > 0 || r.IOErrors&general != 0:
+		return 23
+	case r.IOErrors&vanished != 0:
+		return 24
+	case r.IOErrors&delLimit != 0:
+		return 25
+	}
+	return 0
+}
+
 // Run starts the specified rsync invocation.
 func (c *Cmd) Run(ctx context.Context) (*Result, error) {
 	osenv := &rsyncos.Env{
