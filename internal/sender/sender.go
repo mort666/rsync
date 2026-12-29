@@ -1,15 +1,16 @@
 package sender
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"github.com/gokrazy/rsync/internal/outformat"
 	"io"
-	"os"
+	"io/fs"
 	"sort"
 	"sync/atomic"
 
 	"github.com/gokrazy/rsync"
+	"github.com/gokrazy/rsync/internal/outformat"
 	"github.com/gokrazy/rsync/internal/panicerr"
 	"github.com/gokrazy/rsync/internal/rsyncchecksum"
 	"github.com/gokrazy/rsync/internal/rsyncopts"
@@ -146,7 +147,9 @@ func (st *Transfer) SendFiles(fileList *fileList) error {
 			st.Out.After(it)
 		}
 		if err != nil {
-			if _, ok := err.(*os.PathError); ok {
+			var notOpened *openError
+			var diminished *diminishedError
+			if errors.As(err, &notOpened) || errors.As(err, &diminished) {
 				// From protocol 30 the generator hears that this file
 				// will not come (MSG_NO_SEND), so it does not wait for it.
 				if st.Conn.Session.Protocol >= 30 {
@@ -159,7 +162,11 @@ func (st *Transfer) SendFiles(fileList *fileList) error {
 				// client, which fails the run (rsync/sender.c send_files).
 				// Only starting with protocol 30, an I/O error flag is
 				// sent after the file transfer phase.
-				if os.IsNotExist(err) {
+				if diminished != nil {
+					// A warning alone, as in rsync.
+					st.Logger.Printf("%v", err)
+					st.tellClient(rsyncwire.MsgWarning, fmt.Sprintf("skipped diminished file: \"%s\"\n", fl.Wpath))
+				} else if errors.Is(err, fs.ErrNotExist) {
 					st.Logger.Printf("file has vanished: %s", fl.path)
 					st.noteIOError(ioErrVanished)
 					// A daemon below protocol 28 sends this as an error.
@@ -167,7 +174,7 @@ func (st *Transfer) SendFiles(fileList *fileList) error {
 				} else {
 					st.Logger.Printf("sendFiles: %v", err)
 					st.noteIOError(ioErrGeneral)
-					st.tellClient(rsyncwire.MsgErrorXfer, fmt.Sprintf("rsync: send_files failed to open \"%s\": %v\n", fl.Wpath, errors.Unwrap(err)))
+					st.tellClient(rsyncwire.MsgErrorXfer, fmt.Sprintf("rsync: send_files failed to open \"%s\": %v\n", fl.Wpath, reason(err)))
 				}
 				continue
 			} else {
@@ -257,7 +264,7 @@ func (st *Transfer) begin(fl file) {
 // as it came, as in rsync (sender.c:send_files): with --append the receiver
 // takes the block count for what it already has of the file.
 func (st *Transfer) sendFile(head rsync.SumHead, fileIndex int32, fl file) error {
-	f, err := fl.source.Open(fl.path)
+	f, fi, err := openToSend(fl)
 	if err != nil {
 		return err
 	}
@@ -308,23 +315,24 @@ func (st *Transfer) sendFile(head rsync.SumHead, fileIndex int32, fl file) error
 	})
 
 	var offset int64
+	r := &zeroReader{r: f, left: fi.Size()}
 	buf := readBufs.Get().(*[readBufSize]byte)
 	defer readBufs.Put(buf)
 	for {
 		if st.Opts.InfoGTE(rsyncopts.INFO_PROGRESS, 1) {
 			st.Progress.MaybeShow(uint64(offset), false)
 		}
-		n, err := f.Read(buf[:])
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return err
+		n, readErr := r.Read(buf[:])
+		if r.err != nil {
+			stop.Store(true) // the hash is of no use now
 		}
 		if err := st.sendLiteral(buf[:n]); err != nil {
 			return err
 		}
 		offset += int64(n)
+		if readErr == io.EOF {
+			break
+		}
 	}
 	if st.Opts.InfoGTE(rsyncopts.INFO_PROGRESS, 1) {
 		st.Progress.Show(uint64(offset), true)
@@ -335,10 +343,12 @@ func (st *Transfer) sendFile(head rsync.SumHead, fileIndex int32, fl file) error
 	}
 
 	// whole file long checksum (16 bytes)
-	if err := eg.Wait(); err != nil {
-		return err
-	}
+	hashErr := eg.Wait()
 	sum := h.Sum(nil)
+	if err := cmp.Or(r.err, hashErr); err != nil {
+		sum = st.wrongSum()
+		defer st.noteReadError(fl, err)
+	}
 	// st.logger.Printf("sum: %x (len = %d)", sum, len(sum))
 	if _, err := st.Conn.Writer.Write(sum); err != nil {
 		return err
