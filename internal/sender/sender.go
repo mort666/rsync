@@ -12,7 +12,6 @@ import (
 	"github.com/gokrazy/rsync"
 	"github.com/gokrazy/rsync/internal/panicerr"
 	"github.com/gokrazy/rsync/internal/rsyncchecksum"
-	"github.com/gokrazy/rsync/internal/rsynccommon"
 	"github.com/gokrazy/rsync/internal/rsyncopts"
 	"github.com/gokrazy/rsync/internal/rsyncwire"
 	"golang.org/x/sync/errgroup"
@@ -130,14 +129,14 @@ func (st *Transfer) SendFiles(fileList *fileList) error {
 			err = st.sendFileAppend(head, fileIndex, fl)
 		case len(head.Sums) == 0:
 			// fast path: send the whole file
-			err = st.sendFile(fileIndex, fl)
+			err = st.sendFile(head, fileIndex, fl)
 		case phase > 0 && st.Opts.AppendMode() > 0:
 			// The redo pass of an --append transfer only holds files whose
 			// checksum the receiver failed in phase 0: the prefix it kept
 			// differs from ours. rsync turns append off for the redo
 			// (rsync/sender.c:send_files) and resends; send the whole file
 			// rather than trust any of the receiver's blocks.
-			err = st.sendFile(fileIndex, fl)
+			err = st.sendFile(head, fileIndex, fl)
 		default:
 			err = st.hashSearch(targets, tagTable, head, fileIndex, fl)
 		}
@@ -254,24 +253,21 @@ func (st *Transfer) begin(fl file) {
 	}
 }
 
-func (st *Transfer) sendFile(fileIndex int32, fl file) error {
+// sendFile sends fl whole. head is what the receiver sent for it and goes back
+// as it came, as in rsync (sender.c:send_files): with --append the receiver
+// takes the block count for what it already has of the file.
+func (st *Transfer) sendFile(head rsync.SumHead, fileIndex int32, fl file) error {
 	f, err := fl.source.Open(fl.path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-
 	if err := st.writeNdxAndAttrs(fileIndex, fl, st.attrs); err != nil {
 		return err
 	}
 
-	sh := rsynccommon.SumSizesSqroot(st.Conn.Session.Protocol, fi.Size(), st.strong().Len(), 0)
-	if err := sh.WriteTo(st.Conn); err != nil {
+	if err := head.WriteTo(st.Conn); err != nil {
 		return err
 	}
 

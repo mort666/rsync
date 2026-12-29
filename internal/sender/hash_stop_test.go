@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gokrazy/rsync"
 )
 
 // hashGate is a FileSource over one file on disk. Its first Open is the
@@ -79,7 +81,7 @@ func TestAFailedSendStopsItsHash(t *testing.T) {
 	src := &hashGate{path: p, release: make(chan struct{}), closed: make(chan struct{})}
 	st := fuzzTransfer(t, nil)
 	st.Conn.Writer = nopClose(&failAfter{n: 64}) // the index, the sum head, a token length
-	if err := st.sendFile(0, file{source: src, path: "big", regular: true}); err == nil {
+	if err := st.sendFile(rsync.SumHead{}, 0, file{source: src, path: "big", regular: true}); err == nil {
 		t.Fatal("the send went through a link that died")
 	}
 	close(src.release)
