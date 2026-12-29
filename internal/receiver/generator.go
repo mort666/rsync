@@ -24,8 +24,8 @@ import (
 func (rt *Transfer) GenerateFiles(fileList []*File) error {
 	phase := 0
 	for idx, f := range fileList {
-		if _, ok := rt.hlinkLater[f]; ok {
-			continue // linked to its group's first at the end
+		if rt.hlinks.waits(idx) {
+			continue // linked to its group's lead at the end
 		}
 		if !rt.listOnly() {
 			rt.genXattr = rt.checkXattrs(f)
@@ -36,6 +36,7 @@ func (rt *Transfer) GenerateFiles(fileList []*File) error {
 		if err := rt.reportXattrs(idx); err != nil {
 			return err
 		}
+		rt.hlinks.checked(idx)
 	}
 	phase++
 	if rt.Opts.DebugGTE(rsyncopts.DEBUG_GENR, 1) {
@@ -56,6 +57,13 @@ func (rt *Transfer) GenerateFiles(fileList []*File) error {
 			if err := rt.recvGenerator(idx, fileList[idx]); err != nil {
 				return err
 			}
+		}
+		// All of the first phase has come by now, or never will.
+		if err := rt.promoteHardLinks(fileList, false); err != nil {
+			return err
+		}
+		if err := rt.promoteHardLinks(fileList, true); err != nil {
+			return err
 		}
 		rt.genRedoing = false
 		rt.flushRecvMsgs()
@@ -228,19 +236,13 @@ func (rt *Transfer) recvGenerator(idx int, f *File) error {
 	st, err := rt.lstat(f.Name)
 
 	mode := f.Mode & rsync.S_IFMT
-	// --existing and --ignore-existing (generator.c:recv_generator). A
-	// folder the destination has is gone into either way.
-	if rt.Opts.IgnoreNonExisting && !rt.genRedoing && os.IsNotExist(err) {
-		kind := "file"
-		if mode == rsync.S_IFDIR {
-			kind = "directory"
-		}
-		rt.skipInfo(fmt.Sprintf("not creating new %s \"%s\"", kind, f.Name))
+	// skipped leaves f alone; if it leads a hard-link group, the next leads.
+	skipped := func() error {
+		rt.hlinks.set(idx, hlinkSkipped)
 		return nil
 	}
-	if rt.Opts.IgnoreExisting && !rt.genRedoing && err == nil && !(mode == rsync.S_IFDIR && st.IsDir()) {
-		rt.skipInfo(f.Name + " exists")
-		return nil
+	if !rt.genRedoing && rt.skipExisting(f, st, err) {
+		return skipped()
 	}
 	if mode == rsync.S_IFDIR && rt.Opts.KeepDirlinks && err == nil && st.Mode()&fs.ModeSymlink != 0 {
 		// -K: a symlink to a folder stands for the folder
@@ -312,7 +314,7 @@ func (rt *Transfer) recvGenerator(idx int, f *File) error {
 			if rt.Opts.Verbose {
 				rt.info(fmt.Sprintf("ignoring unsafe symlink \"%s\" -> \"%s\"\n", f.Name, f.LinkTarget))
 			}
-			return nil
+			return skipped()
 		}
 		if err == nil {
 			// local file exists, verify target matches
@@ -399,20 +401,20 @@ func (rt *Transfer) recvGenerator(idx int, f *File) error {
 	if !f.FileMode().IsRegular() {
 		// None of the Preserve* options is enabled, so just skip over
 		// non-regular files.
-		return nil
+		return skipped()
 	}
 	if rt.Opts.MaxSize >= 0 && !rt.genRedoing && f.Length > rt.Opts.MaxSize {
 		rt.skipInfo(f.Name + " is over max-size")
-		return nil
+		return skipped()
 	}
 	if rt.Opts.MinSize >= 0 && !rt.genRedoing && f.Length < rt.Opts.MinSize {
 		rt.skipInfo(f.Name + " is under min-size")
-		return nil
+		return skipped()
 	}
 	// -u: leave a file that is newer at the destination.
 	if rt.Opts.UpdateOnly && !rt.genRedoing && err == nil && st.Mode().IsRegular() && f.ModTime.Unix()-st.ModTime().Unix() < int64(rt.Opts.ModifyWindow) {
 		rt.skipInfo(f.Name + " is newer")
-		return nil
+		return skipped()
 	}
 
 	requestFullFile := func(iflags uint32) error {
@@ -447,6 +449,7 @@ func (rt *Transfer) recvGenerator(idx int, f *File) error {
 		// Make room first, so that the alternate folders are asked as for
 		// a file that is not there (generator.c:recv_generator).
 		if ok, err := rt.makeRoom(f, st); !ok {
+			skipped()
 			return err
 		}
 		err = fs.ErrNotExist
@@ -480,6 +483,7 @@ func (rt *Transfer) recvGenerator(idx int, f *File) error {
 		// A non-regular file with this name exists. Delete it so that we can
 		// create our file instead.
 		if ok, err := rt.makeRoom(f, st); !ok {
+			skipped()
 			return err
 		}
 		return requestFullFile(rsync.ITEM_IS_NEW)
@@ -507,7 +511,7 @@ func (rt *Transfer) recvGenerator(idx int, f *File) error {
 		if rt.Opts.DebugGTE(rsyncopts.DEBUG_GENR, 1) {
 			rt.Logger.Printf("append: skipping %s, not shorter than the source (%d/%d bytes)", f.Name, st.Size(), f.Length)
 		}
-		return nil
+		return skipped()
 	}
 
 	changed := rt.changedFlags(f, st)
@@ -597,6 +601,11 @@ func (rt *Transfer) recvGeneratorPartial(idx int, f *File) (bool, error) {
 // protocol 29 the item flags (ITEM_TRANSFER and why) and, when the checksums
 // that follow are not of the destination file, where they came from.
 func (rt *Transfer) requestFile(idx int, iflags uint32, basis byte) error {
+	if rt.genRedoing {
+		rt.hlinks.set(idx, hlinkRedoing)
+	} else {
+		rt.hlinks.set(idx, hlinkRequested)
+	}
 	a := rsyncwire.ItemAttrs{Iflags: rsync.ITEM_TRANSFER | iflags, BasisType: rsync.FNAMECMP_FNAME}
 	if basis != rsync.FNAMECMP_FNAME {
 		a.Iflags |= rsync.ITEM_BASIS_TYPE_FOLLOWS

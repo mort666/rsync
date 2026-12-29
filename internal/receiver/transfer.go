@@ -188,9 +188,8 @@ type Transfer struct {
 	defaultPerms fs.FileMode
 	retouchDirs  []retouchDir
 
-	// hlinkLater maps each later member of a hard-link group to the
-	// group's first (hlink.go). It is read-only once the transfer runs.
-	hlinkLater map[*File]*File
+	// hlinks are the hard-link groups with -H, otherwise nil (hlink.go).
+	hlinks *hlinks
 
 	// basisRoots are the alternate folders, nil where one could not be
 	// opened (alt.go); altBasis records, for a file, the one the generator

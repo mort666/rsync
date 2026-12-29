@@ -189,8 +189,12 @@ func (rt *Transfer) Do(c *rsyncwire.Conn, fileList []*File, noReport bool) (*rsy
 		}
 	}
 
-	if rt.Opts.PreserveHardlinks {
-		rt.hlinkLater = matchHardLinks(fileList)
+	if rt.Opts.PreserveHardlinks && !rt.listOnly() {
+		rt.hlinks = matchHardLinks(fileList)
+		if rt.Env != nil {
+			rt.Env.NoSend = func(ndx int32) { rt.hlinks.noSend(int(ndx)) }
+			defer func() { rt.Env.NoSend = nil }()
+		}
 	}
 
 	if len(rt.Opts.BasisDirs) > 0 {

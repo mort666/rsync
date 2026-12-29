@@ -46,6 +46,10 @@ type Env struct {
 	// reports done (MSG_SUCCESS), for --remove-source-files.
 	SourceDone func(ndx int32)
 
+	// NoSend, when set, is told each file-list index the sender says it will
+	// not send (MSG_NO_SEND).
+	NoSend func(ndx int32)
+
 	// Deleted, when set, is told each name a server receiver deleted
 	// (MSG_DELETED); otherwise it is logged.
 	Deleted func(name string, dir bool)
