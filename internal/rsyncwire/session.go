@@ -192,3 +192,18 @@ func ParseGreeting(line string) (proto int32, digests string, err error) {
 	}
 	return int32(p), strings.TrimSpace(digests), nil
 }
+
+// MsgTag is the tag for a log message to the client. MSG_ERROR and MSG_WARNING
+// came with protocol 30, and a client from before rsync 3.0 ends the run at a
+// tag it does not know, so they go as the older kinds (log.c:rwrite).
+func (s Session) MsgTag(tag uint8) uint8 {
+	if s.Protocol < 30 {
+		switch tag {
+		case MsgError:
+			return MsgErrorXfer
+		case MsgWarning:
+			return MsgInfo
+		}
+	}
+	return tag
+}
