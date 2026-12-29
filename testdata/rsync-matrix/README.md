@@ -8,9 +8,11 @@ Scripts to build pinned rsync releases and run the test suite against each one. 
 | `rsync-3.0.9` | 30 | Varints, compat flags, two-way multiplexing, MD5. |
 | `rsync-3.1.3` | 31 | Protocol 31 without checksum or compression negotiation. |
 | `rsync-3.2.7` | 31 | Negotiation of checksums, compression and daemon auth digests. |
+| `rsync-3.2.9` | 31 | Current release of the 3.2 LTS line, supported upstream until 31 May 2029. |
 | `rsync-3.4.1` | 32 | First release with the January 2025 security fixes. |
 | `rsync-3.4.3` | 32 | Rejects literal tokens over 32 KiB ([gokrazy/rsync#63](https://github.com/gokrazy/rsync/issues/63)). Kept to catch that class of bug. |
-| `rsync-3.5.2` | 33 | Current release. |
+| `rsync-3.5.2` | 33 | Behaves differently from 3.5.3 after failed transfers and in how it rounds human-readable numbers. |
+| `rsync-3.5.3` | 33 | Current release. |
 | `master` | 33 | RsyncProject/rsync master, rebuilt from git on every run. |
 | `openrsync` | 27 | kristapsdz/openrsync, the BSD implementation macOS ships. |
 

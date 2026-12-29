@@ -62,7 +62,10 @@ build_master() {
   if [ ! -d "$src/.git" ]; then
     git clone -q --depth 1 https://github.com/RsyncProject/rsync "$src"
   else
-    git -C "$src" pull -q --ff-only
+    # Not a pull: upstream sometimes rewrites master's history (it did on
+    # 24 Dec 2026), and a clone from before then cannot fast-forward.
+    git -C "$src" fetch -q --depth 1 origin master
+    git -C "$src" reset -q --hard FETCH_HEAD
   fi
   cd "$src"
   if [ ! -f Makefile ] || [ configure.ac -nt Makefile ]; then
@@ -72,7 +75,7 @@ build_master() {
   # runs twice at once when configure.ac is newer: the two runs collide
   # ("cp: cannot create regular file 'configure.sh.old'"). Settle them
   # first, on their own. When that regenerates configure.sh (a cached
-  # tree pulled past a configure.ac change), make stops and asks for
+  # tree updated past a configure.ac change), make stops and asks for
   # "make reconfigure", which reruns configure with the new script.
   make conf || make reconfigure
   make -j"$jobs" rsync
