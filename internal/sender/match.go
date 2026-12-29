@@ -18,21 +18,16 @@ type target struct {
 // rsync/match.c:hash_search
 func (st *Transfer) hashSearch(targets []target, tagTable map[uint16]int, head rsync.SumHead, fileIndex int32, fl file) error {
 	st.Logger.Printf("hashSearch(path=%s, len(sums)=%d)", fl.path, len(head.Sums))
-	f, err := fl.source.Open(fl.path)
+	f, fi, err := openToSend(fl)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-
 	if fi.Size() == 0 {
 		// The file might have been truncated after the file list was built.
 		// Either way, just send the whole file (fast path).
-		return st.sendFile(fileIndex, fl)
+		return st.sendFile(head, fileIndex, fl)
 	}
 
 	readSize := max(3*head.BlockLength, 256*1024)
@@ -241,6 +236,10 @@ Outer:
 
 	{
 		sum := h.Sum(nil)
+		if ms.err != nil {
+			sum = st.wrongSum()
+			defer st.noteReadError(fl, ms.err)
+		}
 		st.Logger.Printf("sum: %x (len = %d)", sum, len(sum))
 		if _, err := st.Conn.Writer.Write(sum); err != nil {
 			return err

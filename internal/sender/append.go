@@ -1,7 +1,6 @@
 package sender
 
 import (
-	"fmt"
 	"io"
 
 	"github.com/gokrazy/rsync"
@@ -23,24 +22,19 @@ import (
 // rsync does for --append-verify, which below protocol 30 is what --append
 // means too; a receiver whose prefix differs fails the file.
 func (st *Transfer) sendFileAppend(head rsync.SumHead, fileIndex int32, fl file) error {
-	f, err := fl.source.Open(fl.path)
+	f, fi, err := openToSend(fl)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
 
 	prefixSize := int64(head.ChecksumCount) * int64(head.BlockLength)
 	if head.RemainderLength != 0 {
 		prefixSize -= int64(head.BlockLength) - int64(head.RemainderLength)
 	}
 
-	if prefixSize > fi.Size() {
-		return fmt.Errorf("append: receiver prefix %d > sender size %d for %s", prefixSize, fi.Size(), fl.path)
+	if fi.Size() < max(fl.Length, prefixSize) {
+		return &diminishedError{fl.path}
 	}
 
 	if err := st.writeNdxAndAttrs(fileIndex, fl, st.attrs); err != nil {
@@ -60,8 +54,12 @@ func (st *Transfer) sendFileAppend(head rsync.SumHead, fileIndex int32, fl file)
 	// already holds. Reading the prefix through the hash positions f at the
 	// tail. A receiver whose prefix differs fails the file and asks for it
 	// again in the redo pass, where SendFiles sends it whole.
-	if _, err := io.CopyN(h, f, prefixSize); err != nil {
-		return err
+	r := &zeroReader{r: f, left: fi.Size()}
+	if _, err := io.CopyN(h, r, prefixSize); err != nil {
+		if err != io.EOF {
+			return err
+		}
+		r.err = errShrunk
 	}
 	buf := readBufs.Get().(*[readBufSize]byte)
 	defer readBufs.Put(buf)
@@ -70,11 +68,8 @@ func (st *Transfer) sendFileAppend(head rsync.SumHead, fileIndex int32, fl file)
 		if st.Opts.InfoGTE(rsyncopts.INFO_PROGRESS, 1) {
 			st.Progress.MaybeShow(uint64(offset), false)
 		}
-		n, err := f.Read(buf[:])
-		if err != nil && err != io.EOF {
-			return err
-		}
-		if n == 0 {
+		n, err := r.Read(buf[:])
+		if n == 0 && err == io.EOF {
 			break
 		}
 		h.Write(buf[:n])
@@ -92,7 +87,12 @@ func (st *Transfer) sendFileAppend(head rsync.SumHead, fileIndex int32, fl file)
 		return err
 	}
 
-	if _, err := st.Conn.Writer.Write(h.Sum(nil)); err != nil {
+	sum := h.Sum(nil)
+	if r.err != nil {
+		sum = st.wrongSum()
+		defer st.noteReadError(fl, r.err)
+	}
+	if _, err := st.Conn.Writer.Write(sum); err != nil {
 		return err
 	}
 	return nil

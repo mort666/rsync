@@ -15,7 +15,7 @@ type mapStruct struct {
 	pLen          int64 // latest (rounded) window size
 	defWindowSize int64 // default window size
 	f             File  // file handle (fs.File + io.Seeker)
-	err           error // first read error
+	err           error // first read error; zeros stand in for the data
 }
 
 const alignBoundary = 1024
@@ -87,25 +87,39 @@ func (ms *mapStruct) ptr(offset int64, l int32) ([]byte, error) {
 	if readSize <= 0 {
 		return nil, fmt.Errorf("invalid readSize: %d <= 0", readSize)
 	}
+	seekFailed := false
 	if ms.pFdOffset != readStart {
 		if _, err := ms.f.Seek(readStart, io.SeekStart); err != nil {
-			return nil, fmt.Errorf("seek error: %v", err)
+			ms.failed(err)
+			seekFailed = true
+		} else {
+			ms.pFdOffset = readStart
 		}
-		ms.pFdOffset = readStart
 	}
 	ms.pOffset = windowStart
 	ms.pLen = windowSize
 	//log.Printf("-> reading %d bytes from %d into buffer at offset=%d", readSize, readStart, readOffset)
-	for readSize > 0 {
+	for readSize > 0 && !seekFailed {
 		n, err := ms.f.Read(ms.window[readOffset : readOffset+readSize])
-		if err != nil {
-			ms.err = err
-			// TODO: zero the buffer, file has changed mid-transfer
-			return nil, fmt.Errorf("file has changed mid-transfer")
-		}
 		ms.pFdOffset += int64(n)
 		readOffset += int64(n)
 		readSize -= int64(n)
+		if err != nil && readSize > 0 {
+			ms.failed(err)
+			break
+		}
 	}
+	clear(ms.window[readOffset : readOffset+readSize])
 	return ms.window[alignFudge : alignFudge+len], nil
+}
+
+// failed keeps the first read error. The file has changed or gone bad while it
+// is being sent; the sender finishes it with zeros and a wrong checksum.
+func (ms *mapStruct) failed(err error) {
+	if err == io.EOF {
+		err = errShrunk
+	}
+	if ms.err == nil {
+		ms.err = err
+	}
 }

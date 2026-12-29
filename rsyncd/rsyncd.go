@@ -690,7 +690,7 @@ func (s *Server) handleConnReceiver(module *Module, crd *rsyncwire.CountingReade
 		Seed:     sessionChecksumSeed,
 		Progress: progress.NewPrinter(io.Discard, time.Now),
 		TellClient: func(tag uint8, msg string) {
-			mpx.WriteMsg(tag, []byte(msg))
+			mpx.WriteMsg(c.Session.MsgTag(tag), []byte(msg))
 		},
 	}
 	rt.Opts.ItemizeAll = opts.StdoutFormatHasI() > 1 || opts.InfoGTE(rsyncopts.INFO_NAME, 2)
@@ -811,7 +811,7 @@ func (s *Server) handleConnSender(module *Module, crd *rsyncwire.CountingReader,
 		Env:      env,
 		Progress: progress.NewPrinter(io.Discard, time.Now),
 		TellClient: func(tag uint8, msg string) {
-			mpx.WriteMsg(tag, []byte(msg))
+			mpx.WriteMsg(c.Session.MsgTag(tag), []byte(msg))
 		},
 	}
 	// receive the exclusion list (openrsync’s is always empty)

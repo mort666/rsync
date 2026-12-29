@@ -553,14 +553,20 @@ func (s *scopedWalker) walkFn(path string, d fs.DirEntry, err error) error {
 	if opts.AlwaysChecksum() && (info.Mode().IsRegular() || proto < 28) {
 		checksum := make([]byte, s.st.strong().FileLen())
 		if info.Mode().IsRegular() {
+			// A file that cannot be read goes with an empty checksum
+			// (rsync/checksum.c:file_checksum). It fails alone, when the
+			// receiver asks for it.
 			f, err := s.source.Open(path)
-			if err != nil {
-				return err
+			if err == nil {
+				var sum []byte
+				if sum, err = s.st.strong().FileChecksum(f); err == nil {
+					checksum = sum
+				}
+				f.Close()
 			}
-			checksum, err = s.st.strong().FileChecksum(f)
-			f.Close()
 			if err != nil {
-				return err
+				s.st.Logger.Printf("checksum of %s: %v", name, err)
+				s.st.noteIOError(ioErrGeneral)
 			}
 		} else {
 			// send empty md4 checksum
