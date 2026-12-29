@@ -69,6 +69,25 @@ var linkArgs = [][]string{
 	{"-rtl", "--safe-links"},
 }
 
+// stockOpenRace reports whether log shows a stock 3.4.3 daemon failing to
+// open a file it should have sent, because something else on the machine
+// renamed a file at that moment. It opens with openat2 and RESOLVE_BENEATH,
+// which returns EAGAIN when a rename or mount races with a ".." in the path
+// (here from the link sub/up), and does not try again as openat2(2) says to.
+// 3.5 no longer uses openat2.
+func stockOpenRace(t *testing.T, log string) bool {
+	t.Helper()
+	if rsynctest.RsyncVersion(t) != "3.4.3" {
+		return false
+	}
+	for line := range strings.Lines(log) {
+		if strings.Contains(line, "send_files failed to open") && strings.Contains(line, "Resource temporarily unavailable") {
+			return true
+		}
+	}
+	return false
+}
+
 // TestCopyLinks compares what -L, -k, --copy-unsafe-links and --safe-links
 // leave behind
 // with stock rsync's own local copy, in all five directions. A daemon
@@ -121,7 +140,15 @@ func TestCopyLinks(t *testing.T) {
 					// exits 23; only what it leaves counts.
 					stock(t, append(args, src+"/", ref+"/")...)
 					dest := t.TempDir()
-					dir.run(t, src, dest, args...)
+					log, _ := dir.run(t, src, dest, args...)
+					for range 5 {
+						if !stockOpenRace(t, log) {
+							break
+						}
+						t.Log("stock rsync 3.4.3 lost a race with a rename elsewhere, trying again")
+						dest = t.TempDir()
+						log, _ = dir.run(t, src, dest, args...)
+					}
 					compareSnapshots(t, snapshot(t, dest), snapshot(t, ref))
 				})
 			}
