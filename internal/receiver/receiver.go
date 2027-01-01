@@ -33,6 +33,7 @@ func (rt *Transfer) RecvFiles(fileList []*File) error {
 		}
 	}
 	defer closeRedo()
+	defer rt.hlinks.end()
 	for {
 		idx, attrs, err := rt.Conn.ReadNdxAndAttrs(len(fileList))
 		if err != nil {
@@ -50,6 +51,7 @@ func (rt *Transfer) RecvFiles(fileList []*File) error {
 				// What comes now is the redo pass (receiver.c:recv_files
 				// redoing); the generator has every file to ask for again.
 				rt.recvRedoing = true
+				rt.hlinks.firstPhaseDone()
 				closeRedo()
 			}
 			continue
@@ -91,6 +93,7 @@ func (rt *Transfer) RecvFiles(fileList []*File) error {
 			rt.verifyFailed(int(idx), verr)
 			continue
 		}
+		rt.hlinks.set(int(idx), hlinkCurrent)
 		it.Bytes = rt.bytesRead() - before
 		rt.Out.After(it)
 		rt.fileDone(int(idx))
@@ -363,9 +366,11 @@ func (rt *Transfer) verifyFailed(idx int, e *verifyError) {
 		if rt.Opts.InfoGTE != nil && rt.Opts.InfoGTE(rsyncopts.INFO_NAME, 1) {
 			rt.tell(rsyncwire.MsgWarning, fmt.Sprintf("WARNING: %s failed verification -- update %s (will try again).\n", e.name, e.fate))
 		}
+		rt.hlinks.set(idx, hlinkRedoing)
 		rt.redo <- idx
 		return
 	}
+	rt.hlinks.set(idx, hlinkFailed)
 	rt.tell(rsyncwire.MsgErrorXfer, fmt.Sprintf("ERROR: %s failed verification -- update %s.\n", e.name, e.fate))
 	if rt.TellClient == nil && rt.Env != nil {
 		rt.Env.XferErrors.Add(1)

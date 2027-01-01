@@ -169,8 +169,14 @@ func (st *Transfer) SendFiles(fileList *fileList) error {
 				} else if errors.Is(err, fs.ErrNotExist) {
 					st.Logger.Printf("file has vanished: %s", fl.path)
 					st.noteIOError(ioErrVanished)
-					// A daemon below protocol 28 sends this as an error.
-					st.tellClient(rsyncwire.MsgError, fmt.Sprintf("file has vanished: \"%s\"\n", fl.Wpath))
+					// A warning, as in rsync: the client learns of it by
+					// MSG_IO_ERROR and exits 24. Below protocol 30 there
+					// is none, and only an error makes it fail.
+					tag := rsyncwire.MsgWarning
+					if st.Conn.Session.Protocol < 30 {
+						tag = rsyncwire.MsgErrorXfer
+					}
+					st.tellClient(tag, fmt.Sprintf("file has vanished: \"%s\"\n", fl.Wpath))
 				} else {
 					st.Logger.Printf("sendFiles: %v", err)
 					st.noteIOError(ioErrGeneral)

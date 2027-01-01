@@ -19,7 +19,12 @@ func main() {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	if _, err := cmd.Run(ctx); err != nil {
+	res, err := cmd.Run(ctx)
+	if err != nil {
 		log.Fatal(err)
+	}
+	if code := res.ExitCode(); code != 0 {
+		log.Printf("rsync error: some files could not be transferred or deleted (see previous errors) (code %d)", code)
+		os.Exit(code)
 	}
 }

@@ -174,10 +174,13 @@ func (w *MultiplexReader) Read(p []byte) (n int, err error) {
 		}
 		return 0, nil
 	case MsgNoSend:
-		// The sender also reports why, as an error message. Without a redo
-		// pass there is nothing more to do about the file.
+		// The sender also reports why, as an error message. Only a
+		// receiver with hard links has more to do about the file.
 		if len(payload) != 4 {
 			return 0, fmt.Errorf("invalid MSG_NO_SEND length %d", len(payload))
+		}
+		if w.Env != nil && w.Env.NoSend != nil {
+			w.Env.NoSend(int32(binary.LittleEndian.Uint32(payload)))
 		}
 		return 0, nil
 	case MsgDeleted:
